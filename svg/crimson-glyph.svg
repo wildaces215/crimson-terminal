@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="crimson glyph">
+  <title>crimson glyph</title>
+  <defs>
+    <linearGradient id="g-drop" x1="0.15" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#FF6B8A"/>
+      <stop offset="0.42" stop-color="#FF2A55"/>
+      <stop offset="1" stop-color="#A50F35"/>
+    </linearGradient>
+    <mask id="g-carve">
+      <path d="M100 8 C100 8 166 88 166 124 A66 66 0 0 1 34 124 C34 88 100 8 100 8 Z" fill="#fff"/>
+      <path d="M84 92 L112 124 L84 156" fill="none" stroke="#000" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path d="M100 8 C100 8 166 88 166 124 A66 66 0 0 1 34 124 C34 88 100 8 100 8 Z" fill="url(#g-drop)" mask="url(#g-carve)"/>
+</svg>

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" width="1440" height="900" role="img" aria-label="crimson wordmark poster">
+  <title>crimson poster</title>
+  <defs>
+    <linearGradient id="post-drop" x1="0.15" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#FF6B8A"/>
+      <stop offset="0.42" stop-color="#FF2A55"/>
+      <stop offset="1" stop-color="#A50F35"/>
+    </linearGradient>
+    <linearGradient id="post-word" x1="0" y1="0.1" x2="0.9" y2="0.9">
+      <stop offset="0" stop-color="#FF8AA0"/>
+      <stop offset="0.5" stop-color="#FF3358"/>
+      <stop offset="1" stop-color="#B8103A"/>
+    </linearGradient>
+    <mask id="post-carve">
+      <path d="M100 8 C100 8 166 88 166 124 A66 66 0 0 1 34 124 C34 88 100 8 100 8 Z" fill="#fff"/>
+      <path d="M84 92 L112 124 L84 156" fill="none" stroke="#000" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <defs>
+    <linearGradient id="post-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#140A0E"/>
+      <stop offset="0.55" stop-color="#0B0708"/>
+      <stop offset="1" stop-color="#060304"/>
+    </linearGradient>
+    <radialGradient id="post-glow" cx="0.5" cy="0.30" r="0.60">
+      <stop offset="0" stop-color="#FF2A55" stop-opacity="0.26"/>
+      <stop offset="0.55" stop-color="#8A0F2E" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1440" height="900" fill="url(#post-bg)"/>
+  <rect width="1440" height="900" fill="url(#post-glow)"/>
+  <rect x="40.5" y="40.5" width="1359" height="819" rx="16" fill="none" stroke="#2C131A" stroke-width="1"/>
+
+  <g transform="translate(590 96) scale(1.30)">
+    <path d="M100 8 C100 8 166 88 166 124 A66 66 0 0 1 34 124 C34 88 100 8 100 8 Z" fill="url(#post-drop)" mask="url(#post-carve)"/>
+  </g>
+
+  <text x="720" y="534" text-anchor="middle" font-family="Bodoni Moda, Didot, serif" font-size="204" font-weight="900" letter-spacing="-2" fill="url(#post-word)">crimson</text>
+  <rect x="622" y="578" width="196" height="1" fill="#3E1722"/>
+  <text x="720" y="622" text-anchor="middle" font-family="Raleway, Helvetica, sans-serif" font-size="19" font-weight="600" letter-spacing="9" fill="#B2949D">A SHELL THAT BLEEDS FAST</text>
+
+  <text x="720" y="704" text-anchor="middle" font-family="DejaVu Sans Mono, monospace" font-size="17" fill="#9A7C85">❯ blood run<tspan dx="8" fill="#FF2A55">▍</tspan></text>
+
+  <text x="76" y="812" font-family="DejaVu Sans Mono, monospace" font-size="13" fill="#5B484F">01</text>
+  <text x="720" y="812" text-anchor="middle" font-family="DejaVu Sans Mono, monospace" font-size="13" fill="#5B484F">blood 0.0.23 · crimson 0.1.0</text>
+  <text x="1364" y="812" text-anchor="end" font-family="DejaVu Sans Mono, monospace" font-size="13" fill="#5B484F">mark · wordmark</text>
+</svg>
