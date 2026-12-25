@@ -238,16 +238,43 @@ fn is_dir(p: str) -> bool needs { std.sys.Fs } {
 
 // ── running a command ────────────────────────────────────────────────────
 
-fn run_line(cwd: str, line: str) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let cmd: std.sys.Command = std.sys.command("sh")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, line)
-    std.sys.in_dir(mut cmd, cwd)
-    let out = std.sys.Process.run_status(cmd)?
-    let badge = status_badge(out.status, out.elapsed_ms)
-    paint_output(out)?
-    std.sys.Stdio.write_out(badge)?
-    nl()?
+fn run_line(cwd: str, line: str, tty: bool) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if tty {
+        let argv: std.Vec<std.bytes.Bytes> = std.Vec.new()
+        let a0 = std.bytes.Bytes.new()
+        a0.push_str("sh")
+        argv.push(move a0)
+        let a1 = std.bytes.Bytes.new()
+        a1.push_str("-c")
+        argv.push(move a1)
+        let a2 = std.bytes.Bytes.new()
+        a2.push_str(line)
+        argv.push(move a2)
+        let cmd = std.sys.RawCommand.new(move argv)
+        std.sys.RawCommand.in_dir(mut cmd, cwd)
+        let opts = std.sys.SpawnOptions {
+            stdin: std.sys.StdinMode.Inherit,
+            stdout: std.sys.Stream.Inherit,
+            stderr: std.sys.Stream.Inherit,
+            own_group: false,
+            reset_sigpipe: false,
+            detached: false,
+        }
+        let exit = std.sys.run_raw_inherit(cmd, opts)?
+        let badge = status_badge(exit, 0)
+        std.sys.Stdio.write_out(badge)?
+        nl()?
+    } else {
+        let cmd: std.sys.Command = std.sys.command("sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, line)
+        std.sys.in_dir(mut cmd, cwd)
+        let out = std.sys.Process.run_status(cmd)?
+        let badge = status_badge(out.status, out.elapsed_ms)
+        paint_output(out)?
+        std.sys.Stdio.write_out(badge)?
+        nl()?
+    }
 }
 
 fn paint_output(out: std.sys.Output) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -372,7 +399,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } 
                 .None => paint_cd_error(arg)?
             }
         } else {
-            run_line(cwd, line)?
+            run_line(cwd, line, interactive)?
         }
     }
     paint_away()?
