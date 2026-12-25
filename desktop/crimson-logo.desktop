@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=crimson
+Name=crimson logo
 GenericName=crimson logo
 Comment=The crimson wordmark poster — a shell that bleeds fast
 Exec=xdg-open __ROOT__/png/crimson-poster-1440x900.png
-Icon=__ROOT__/png/crimson-mark-512.png
+Icon=crimson
 Terminal=false
 Categories=Graphics;
 Keywords=crimson;logo;poster;blood;shell;

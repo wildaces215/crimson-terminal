@@ -1,0 +1,33 @@
+#!/bin/sh
+# crimson-launch — opens crimson in a terminal window.
+#
+# A .desktop file cannot start an interactive terminal program by itself: the program
+# needs a tty. This wrapper asks the platform's terminal chooser first (Ubuntu sets
+# xdg-terminal-exec as its default terminal), then falls back through known emulators.
+set -eu
+
+app="${CRIMSON_BIN:-$HOME/.local/bin/crimson}"
+if [ ! -x "$app" ]; then
+    printf 'crimson-launch: %s is missing or not executable\n' "$app" >&2
+    printf 'crimson-launch: build it with "blood build -o crimson" and re-run install.sh\n' >&2
+    exit 1
+fi
+
+# 1. The XDG terminal-exec spec: the session's own default terminal.
+if command -v xdg-terminal-exec >/dev/null 2>&1; then
+    exec xdg-terminal-exec --title=crimson -- "$app"
+fi
+
+# 2. Known emulators, best-effort flags.
+for t in ptyxis gnome-terminal kgx konsole xfce4-terminal alacritty kitty foot xterm x-terminal-emulator; do
+    command -v "$t" >/dev/null 2>&1 || continue
+    case "$t" in
+        ptyxis | gnome-terminal | kgx) exec "$t" -- "$app" ;;
+        konsole) exec "$t" -e "$app" ;;
+        xfce4-terminal) exec "$t" -x "$app" ;;
+        *) exec "$t" -e "$app" ;;
+    esac
+done
+
+printf 'crimson-launch: no terminal emulator found (tried xdg-terminal-exec, ptyxis, gnome-terminal, kgx, konsole, xfce4-terminal, alacritty, kitty, foot, xterm)\n' >&2
+exit 1

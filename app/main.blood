@@ -1,0 +1,453 @@
+namespace crimson
+
+// crimson: a small interactive shell, drawn in truecolor.
+// Builtins stay local; everything else runs through `sh -c` with both streams
+// captured so the shell can frame the output and report how the command ended.
+
+pub const VERSION: str = "0.1.0"
+
+// ── palette ──────────────────────────────────────────────────────────────
+
+const ROSE: str = "\x1b[38;2;255;42;85m"
+const PINK: str = "\x1b[38;2;255;122;148m"
+const DIM: str = "\x1b[38;2;122;108;114m"
+const GOLD: str = "\x1b[38;2;255;199;120m"
+const MINT: str = "\x1b[38;2;126;226;160m"
+const RUST: str = "\x1b[38;2;255;92;110m"
+const RESET: str = "\x1b[0m"
+const CLEAR: str = "\x1b[2J\x1b[H"
+const RULE: str = "  ────────────────────────────────────────────────────────────"
+
+// ── painting ─────────────────────────────────────────────────────────────
+
+fn ink(c: str, s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(c)?
+    std.sys.Stdio.write_out(s)?
+    std.sys.Stdio.write_out(RESET)?
+}
+
+fn nl() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\n")?
+}
+
+/// Pads `s` with spaces to `w` bytes.
+fn pad(s: str, w: u64) -> str {
+    let out: str = s.clone()
+    let i: u64 = s.len()
+    while i < w {
+        out.push(" ")
+        i += 1
+    }
+    out
+}
+
+fn set_title(cwd: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out: str = "\x1b]0;crimson ❯ "
+    out.push(cwd)
+    out.push("\x07")
+    std.sys.Stdio.write_out(out)?
+}
+
+fn paint_prompt(cwd: str, home: std.Option<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    ink(ROSE, "❯")?
+    std.sys.Stdio.write_out(" ")?
+    ink(PINK, short_dir(cwd, home))?
+    let branch = git_branch(cwd)
+    if branch is .Some(name) {
+        ink(DIM, " on ")?
+        ink(GOLD, name)?
+    }
+    ink(DIM, " ▸ ")?
+}
+
+fn paint_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    nl()?
+    ink(DIM, RULE)?
+    nl()?
+    help_row("help", "this card")?
+    help_row("about", "what crimson is")?
+    help_row("cd [dir]", "change directory, `~` is home, `cd -` goes back")?
+    help_row("pwd", "print the working directory")?
+    help_row("clear", "wipe the screen")?
+    help_row("exit", "leave, like ctrl-d")?
+    nl()?
+    help_row("", "everything else runs through `sh -c`")?
+    help_row("", "both streams are captured, then framed")?
+    nl()?
+    ink(DIM, RULE)?
+    nl()?
+}
+
+fn help_row(key: str, desc: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("  ")?
+    ink(GOLD, pad(key, 12))?
+    ink(DIM, desc)?
+    nl()?
+}
+
+fn paint_about() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    nl()?
+    std.sys.Stdio.write_out("  ")?
+    ink(GOLD, "crimson ")?
+    ink(PINK, VERSION)?
+    ink(DIM, " · a shell that bleeds fast")?
+    nl()?
+    std.sys.Stdio.write_out("  ")?
+    ink(DIM, "built with ")?
+    ink(GOLD, "blood 0.0.23")?
+    ink(DIM, " · no dependencies")?
+    nl()?
+    std.sys.Stdio.write_out("  ")?
+    ink(DIM, "type ")?
+    ink(PINK, "help")?
+    ink(DIM, " for the card, ")?
+    ink(PINK, "exit")?
+    ink(DIM, " to leave")?
+    nl()?
+}
+
+fn paint_cd_error(what: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    ink(RUST, "  ✗ no such directory: ")?
+    ink(PINK, what)?
+    nl()?
+}
+
+fn paint_away() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    nl()?
+    ink(ROSE, "❯")?
+    std.sys.Stdio.write_out(" ")?
+    ink(DIM, "leaving · stay sharp")?
+    nl()?
+}
+
+// ── reading a line ───────────────────────────────────────────────────────
+
+struct Reader {
+    pending: std.bytes.Bytes
+}
+
+fn find_nl(xs: [u8]) -> std.Option<u64> {
+    let i: u64 = 0
+    while i < xs.len() {
+        if xs[i] == '\n' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn Reader.next(mut r: Reader) -> std.Option<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    loop {
+        let hit = find_nl(r.pending.view_of())
+        if hit is .Some(at) {
+            let line = r.pending.to_str_range(0, at)?
+            let rest: str = if at + 1 < r.pending.len() { r.pending.to_str_range(at + 1, r.pending.len())? } else { "" }
+            r.pending.clear()
+            r.pending.push_str(rest)
+            return .Some(line)
+        }
+        let got = std.sys.Stdio.read_in(mut r.pending)?
+        if got == 0 {
+            if r.pending.is_empty() { return .None }
+            let tail = r.pending.to_str()?
+            r.pending.clear()
+            return .Some(tail)
+        }
+    }
+}
+
+// ── paths ────────────────────────────────────────────────────────────────
+
+/// `cwd` with a leading home directory folded to `~`.
+fn short_dir(cwd: str, home: std.Option<str>) -> str {
+    if home is .Some(h) {
+        if h.len() > 0 && cwd.starts_with(h) {
+            if cwd.len() == h.len() { return "~" }
+            if cwd.byte(h.len()) == '/' {
+                let rest: str = cwd[h.len()..]
+                let out: str = "~"
+                out.push(rest)
+                return out
+            }
+        }
+    }
+    cwd.clone()
+}
+
+/// The checked-out branch of the repo holding `cwd`, looking in `cwd` and up to
+/// six parents so a subdirectory still shows the repository it lives in.
+fn git_branch(cwd: str) -> std.Option<str> needs { std.sys.Fs } {
+    let dir: str = cwd.clone()
+    let rounds: u64 = 0
+    while rounds < 6 {
+        let head = std.path.join(dir, ".git/HEAD")
+        let text = std.sys.Fs.read_text(head) ?? ""
+        if text.len() > 0 { return read_branch(text) }
+        let up = std.path.parent(dir) ?? ""
+        if up.len() == 0 || up == dir { break }
+        dir = up
+        rounds += 1
+    }
+    .None
+}
+
+/// The branch named by a `.git/HEAD` file's contents.
+fn read_branch(head: str) -> std.Option<str> {
+    let t = head.trim()
+    let prefix: str = "ref: refs/heads/"
+    if t.starts_with(prefix) {
+        let name: str = ""
+        name.push(t[prefix.len()..])
+        return .Some(name)
+    }
+    if t.len() >= 40 { return .Some("detached") }
+    .None
+}
+
+/// The absolute path `arg` names, with `~` expanded and `.`/`..` folded. Pure.
+fn target_path(cwd: str, home: std.Option<str>, arg: str) -> str {
+    let fallback: str = "/"
+    let target: str = if arg.len() == 0 || arg == "~" {
+        (home ?? fallback).clone()
+    } else if arg.starts_with("~/") {
+        let rest: str = ""
+        rest.push(arg[2..])
+        std.path.join(home ?? fallback, rest)
+    } else {
+        arg.clone()
+    }
+    let full: str = if target.starts_with("/") { target } else { std.path.join(cwd, target) }
+    std.path.normalize(full).clone()
+}
+
+/// `target_path` when it names a directory that exists.
+fn resolve_dir(cwd: str, home: std.Option<str>, arg: str) -> std.Option<str> needs { std.sys.Fs } {
+    let path = target_path(cwd, home, arg)
+    if is_dir(path) { .Some(path) } else { .None }
+}
+
+/// Whether `p` opens as a directory. A refused listing is `false`, not a failure.
+fn is_dir(p: str) -> bool needs { std.sys.Fs } {
+    let ok = try {
+        let _ = std.sys.Fs.list(p)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ok
+}
+
+// ── running a command ────────────────────────────────────────────────────
+
+fn run_line(cwd: str, line: str) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, line)
+    std.sys.in_dir(mut cmd, cwd)
+    let out = std.sys.Process.run_status(cmd)?
+    let badge = status_badge(out.status, out.elapsed_ms)
+    paint_output(out)?
+    std.sys.Stdio.write_out(badge)?
+    nl()?
+}
+
+fn paint_output(out: std.sys.Output) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if out.stdout.len() > 0 {
+        std.sys.Stdio.write_out(out.stdout)?
+        if !out.stdout.ends_with("\n") { nl()? }
+    }
+    if out.stderr.len() > 0 {
+        let lines = out.stderr.lines()
+        for ln in lines {
+            ink(RUST, "  │ ")?
+            std.sys.Stdio.write_out(ln)?
+            nl()?
+        }
+    }
+}
+
+/// A dim status line under a command: `✓ 4ms`, `✗ exit 2 · 4ms`.
+fn status_badge(status: std.sys.Exit, ms: u64) -> str {
+    let out: str = "  "
+    match status {
+        .Code(c) => {
+            if c == 0 {
+                out.push(MINT)
+                out.push("✓ ")
+                out.push(RESET)
+                out.push(DIM)
+                std.text.push_u64(mut out, ms)
+                out.push("ms")
+                out.push(RESET)
+            } else {
+                out.push(RUST)
+                out.push("✗ exit ")
+                std.text.push_u64(mut out, c.to_u64())
+                out.push(RESET)
+                out.push(DIM)
+                out.push(" · ")
+                std.text.push_u64(mut out, ms)
+                out.push("ms")
+                out.push(RESET)
+            }
+        }
+        .Signal(n) => {
+            out.push(RUST)
+            out.push("✗ signal ")
+            std.text.push_u64(mut out, n.to_u64())
+            out.push(" · ")
+            std.text.push_u64(mut out, ms)
+            out.push("ms")
+            out.push(RESET)
+        }
+        .Unknown => {
+            out.push(RUST)
+            out.push("✗ ended")
+            out.push(RESET)
+        }
+    }
+    out
+}
+
+/// Characters, not bytes: box-drawing glyphs are three bytes each.
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        n += 1
+    }
+    n
+}
+
+// ── the loop ─────────────────────────────────────────────────────────────
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let interactive = std.sys.Stdio.is_tty(0)
+    let home = std.sys.home_dir()
+    // The starting directory comes from `PWD`, so the package needs no C-backed
+    // `std.sys.FsSys` capability (which would require declaring ffi) just to ask
+    // the process where it is.
+    let pwd = std.sys.Env.var("PWD") ?? ""
+    let cwd: str = if pwd.len() > 0 && pwd.starts_with("/") { pwd } else { "/" }
+    let reader: Reader = Reader { pending: std.bytes.Bytes.new() }
+    let previous: str = ""
+    crimson.banner.paint(VERSION)?
+    loop {
+        if interactive {
+            set_title(cwd)?
+            paint_prompt(cwd, home)?
+        }
+        let next = reader.next()?
+        if next is .None { break }
+        let raw: str = next ?? ""
+        let line = raw.trim()
+        if line.len() == 0 { continue }
+        if line == "exit" || line == "quit" || line == "q" { break }
+        if line == "help" || line == "?" {
+            paint_help()?
+        } else if line == "about" {
+            paint_about()?
+        } else if line == "clear" || line == "cls" {
+            std.sys.Stdio.write_out(CLEAR)?
+            crimson.banner.paint(VERSION)?
+        } else if line == "pwd" {
+            ink(PINK, cwd)?
+            nl()?
+        } else if line == "cd" || line == "cd -" {
+            let want: str = if line == "cd -" { previous.clone() } else { "" }
+            let before: str = cwd.clone()
+            match resolve_dir(cwd, home, want) {
+                .Some(d) => {
+                    previous = before
+                    cwd = d
+                }
+                .None => paint_cd_error(want)?
+            }
+        } else if line.starts_with("cd ") {
+            let arg: str = line[3..].trim()
+            let before: str = cwd.clone()
+            match resolve_dir(cwd, home, arg) {
+                .Some(d) => {
+                    previous = before
+                    cwd = d
+                }
+                .None => paint_cd_error(arg)?
+            }
+        } else {
+            run_line(cwd, line)?
+        }
+    }
+    paint_away()?
+}
+
+// ── tests ────────────────────────────────────────────────────────────────
+
+test "banner rows form a clean rectangle" {
+    let rows = crimson.banner.rows()
+    let w = char_count(rows[0])
+    assert w == crimson.banner.WIDTH
+    for i in 0..6 {
+        assert char_count(rows[i]) == w
+    }
+}
+
+test "banner fits an 80 column terminal" {
+    assert crimson.banner.WIDTH <= 78
+}
+
+test "short_dir folds the home directory" {
+    let home: std.Option<str> = .Some("/home/aion")
+    assert short_dir("/home/aion", home) == "~"
+    assert short_dir("/home/aion/work/app", home) == "~/work/app"
+    assert short_dir("/srv/data", home) == "/srv/data"
+    assert short_dir("/home/aionx", home) == "/home/aionx"
+}
+
+test "find_nl finds the first newline" {
+    assert find_nl(b"ab\ncd") is .Some(2)
+    assert find_nl(b"abc") is .None
+}
+
+test "status_badge reports a clean exit" {
+    let badge = status_badge(.Code(0), 4)
+    assert badge.contains("✓")
+    assert badge.contains("4ms")
+}
+
+test "status_badge reports a failed exit" {
+    let badge = status_badge(.Code(3), 12)
+    assert badge.contains("exit 3")
+    assert badge.contains("12ms")
+}
+
+test "status_badge reports a signal" {
+    assert status_badge(.Signal(9), 2).contains("signal 9")
+}
+
+test "pad counts bytes of plain keys" {
+    assert pad("cd", 6) == "cd    "
+    assert pad("clear", 6) == "clear "
+    assert pad("clear", 3) == "clear"
+}
+
+test "read_branch reads a ref" {
+    let got = read_branch("ref: refs/heads/dev\n")
+    if got is .Some(name) { assert name == "dev" } else { assert false }
+}
+
+test "read_branch reads a detached head" {
+    let got = read_branch("4c56a75033cbe504d9239384efe8caeb72dfedbf\n")
+    if got is .Some(name) { assert name == "detached" } else { assert false }
+}
+
+test "read_branch ignores nonsense" {
+    assert read_branch("garbage") is .None
+}
+
+test "target_path folds home, relatives and dot segments" {
+    let home: std.Option<str> = .Some("/home/aion")
+    assert target_path("/work", home, "") == "/home/aion"
+    assert target_path("/work", home, "~/app") == "/home/aion/app"
+    assert target_path("/work", home, ".") == "/work"
+    assert target_path("/work", home, "app/src") == "/work/app/src"
+    assert target_path("/work", home, "/etc") == "/etc"
+    assert target_path("/work/app", home, "..") == "/work"
+}
