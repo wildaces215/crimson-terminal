@@ -1,7 +1,8 @@
 # crimson — logo
 
-Logo for **crimson**, a small interactive shell written in Blood
-([crimson shell](https://github.com/wildaces215) · [Blood](https://github.com/anomalyco/blood)).
+Logo for **crimson**, a small interactive shell written in
+[Blood](https://github.com/anomalyco/blood). The shell itself is still a local project
+(`~/Documents/Hermes/crimson`), not published yet.
 
 A blood drop with a terminal chevron carved out of it: the shell that bleeds.
 
@@ -58,6 +59,19 @@ if you are not shipping the fonts.
 - No bitmap tracing and no third-party marks: every path is drawn here.
 - The mark stays legible down to ~24 px because the chevron is a single carve, not
   a fine detail.
+
+### Re-rendering the PNGs
+
+The PNGs are Chromium screenshots of the SVGs at 2× device scale, so they carry the
+real Bodoni Moda and Raleway outlines:
+
+```sh
+chromium --headless --default-background-color=00000000 \
+  --window-size=1160,360 --force-device-scale-factor=2 \
+  --screenshot=png/crimson-lockup-2320.png svg/crimson-lockup.svg
+```
+
+Drop `--default-background-color` for the poster, which is opaque by design.
 
 ## Desktop shortcut
 
