@@ -155,6 +155,43 @@ fn Reader.next(mut r: Reader) -> std.Option<str> needs { std.sys.Stdio } fails {
     }
 }
 
+// ── escape sequences ─────────────────────────────────────────────────────
+
+// Index just past the escape sequence that starts at `at` (an ESC byte).
+fn skip_escape(s: str, at: u64) -> u64 {
+    let i: u64 = at + 1
+    if i < s.len() && s.byte(i) == '[' {
+        i += 1
+        while i < s.len() {
+            let c = s.byte(i)
+            i += 1
+            if c >= 64 && c <= 126 { break }
+        }
+    } else if i < s.len() && s.byte(i) == 'O' {
+        i += 1
+        if i < s.len() { i += 1 }
+    }
+    i
+}
+
+// The line with terminal escape sequences removed, everything else untouched.
+fn strip_escapes(s: str) -> str {
+    let out: str = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 27 {
+            if i > start { out.push(s[start..i]) }
+            i = skip_escape(s, i)
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
 // ── paths ────────────────────────────────────────────────────────────────
 
 /// `cwd` with a leading home directory folded to `~`.
@@ -365,7 +402,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } 
         let next = reader.next()?
         if next is .None { break }
         let raw: str = next ?? ""
-        let line = raw.trim()
+        let line = strip_escapes(raw).trim()
         if line.len() == 0 { continue }
         if line == "exit" || line == "quit" || line == "q" { break }
         if line == "help" || line == "?" {
@@ -477,4 +514,25 @@ test "target_path folds home, relatives and dot segments" {
     assert target_path("/work", home, "app/src") == "/work/app/src"
     assert target_path("/work", home, "/etc") == "/etc"
     assert target_path("/work/app", home, "..") == "/work"
+}
+
+
+test "strip_escapes removes arrows" {
+    assert strip_escapes("echo hi\x1b[D\x1b[D") == "echo hi"
+}
+
+test "strip_escapes removes bracketed paste" {
+    assert strip_escapes("\x1b[200~a\x1b[201~b") == "ab"
+}
+
+test "strip_escapes leaves plain text" {
+    assert strip_escapes("plain text") == "plain text"
+}
+
+test "strip_escapes preserves utf8" {
+    assert strip_escapes("héllo\x1b[A") == "héllo"
+}
+
+test "strip_escapes drops bare esc" {
+    assert strip_escapes("a\x1b") == "a"
 }
