@@ -42,6 +42,27 @@ blood run         # start the shell
 blood build -o crimson && ./crimson
 ```
 
+### Install a package
+
+Fedora 41+ and Arch builds, made in throwaway containers from the tag — `packaging/`
+holds the recipes, `.github/workflows/packages.yml` runs the same steps on every `v*.*.*`
+push and attaches the results to the release:
+
+```sh
+# Fedora
+sudo dnf install ./crimson-0.1.3-1.fc41.x86_64.rpm
+
+# Arch — build from source with the pinned Blood toolchain
+cd packaging && makepkg -si
+# or install the built package
+sudo pacman -U crimson-0.1.3-1-x86_64.pkg.tar.zst
+```
+
+Both packages hold the same ELF: dynamically linked against libc alone, no runtime
+dependencies. On Arch the recipe compiles crimson on your machine instead of shipping a
+binary, so the result matches your glibc — that is the AUR model, and it is why there is
+no Arch binary in the release assets.
+
 At a terminal the line is edited in raw mode: arrows, home/end, delete, ctrl-a/e/u/d,
 and ctrl-c cancels the line instead of killing the shell. The cursor is modelled in
 cells by one helper used both for reading the last paint's position and parking the

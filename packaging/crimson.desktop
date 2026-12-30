@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=crimson
+GenericName=Shell
+Comment=A shell that bleeds fast — written in Blood
+Exec=crimson
+Icon=crimson
+Terminal=true
+Categories=System;
+Keywords=crimson;shell;terminal;blood;
+StartupNotify=false

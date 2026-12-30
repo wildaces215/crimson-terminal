@@ -1,0 +1,141 @@
+name: packages
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: '0.0.28'
+  BLOOD_SHA256: '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b'
+
+jobs:
+  # ---------------------------------------------------------------- Fedora --
+  rpm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: version from package.blood
+        run: |
+          VERSION=$(sed -n 's/.*version: *"\([0-9.]*\)".*/\1/p' app/package.blood | head -1)
+          test -n "$VERSION" || { echo "no version in app/package.blood"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: fetch the pinned Blood toolchain
+        run: |
+          curl -fsSL -o blood.tar.gz \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          echo "${BLOOD_SHA256}  blood.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/toolchain"
+          tar -xf blood.tar.gz -C "$RUNNER_TEMP/toolchain"
+          mkdir -p "$RUNNER_TEMP/out"
+
+      - name: build and package inside fedora:41
+        run: |
+          docker run --rm \
+            -v "$PWD":/src:ro \
+            -v "$RUNNER_TEMP/toolchain":/blood:ro \
+            -v "$RUNNER_TEMP/out":/out \
+            -e VERSION="${VERSION}" \
+            fedora:41 bash -euo pipefail -c '
+              dnf -q install -y clang lld rpm-build tar gzip
+              export PATH=/blood:$PATH
+              mkdir -p /work && cp -r /src/app/. /work/ && cd /work
+              blood test
+              blood build -o crimson --release --offline
+              mkdir -p /work/out /work/rpm/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
+              cp crimson /work/out/crimson
+              cp /src/packaging/crimson.desktop /work/out/crimson.desktop
+              cp /src/png/crimson-mark-512.png /work/out/crimson.png
+              cp /src/LICENSE /work/out/LICENSE
+              rpmbuild -bb /src/packaging/crimson.spec \
+                --define "_topdir /work/rpm" \
+                --define "_sourcedir /work/out" \
+                --define "crimson_version ${VERSION}"
+              cp /work/rpm/RPMS/x86_64/*.rpm /out/
+            '
+
+      - name: verify in a clean fedora:41
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/out":/dist:ro -e VERSION="${VERSION}" fedora:41 bash -c '
+            set -e
+            dnf -y -q install /dist/*.rpm
+            installed=$(rpm -q --qf "%{VERSION}" crimson)
+            if [ "$installed" != "$VERSION" ]; then echo "version mismatch: $installed"; exit 1; fi
+            if ldd /usr/bin/crimson | grep -q "not found"; then echo "missing libs"; exit 1; fi
+            /usr/bin/crimson </dev/null > /tmp/banner.txt || true
+            head -3 /tmp/banner.txt
+            grep -q "██████" /tmp/banner.txt || { echo "banner not drawn"; exit 1; }
+            echo "fedora ok: crimson $installed"
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: ${{ runner.temp }}/out/*.rpm
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ Arch --
+  pkg:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build PKGBUILD inside archlinux
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm \
+            -v "$PWD":/src:ro \
+            -v "$RUNNER_TEMP/out":/out \
+            archlinux bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed base base-devel clang lld >/dev/null
+              # makepkg refuses to run as root
+              useradd -m builder
+              mkdir -p /home/builder/work && cp -r /src/. /home/builder/work/
+              chown -R builder:builder /home/builder
+              su builder -s /bin/bash -c "cd /home/builder/work/packaging && makepkg --noconfirm --force"
+              cp /home/builder/work/packaging/*.pkg.tar.zst /out/
+            '
+
+      - name: verify in a clean archlinux
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/out":/dist:ro archlinux bash -c '
+            set -e
+            pacman -U --noconfirm --noprogressbar /dist/*.pkg.tar.zst
+            if ldd /usr/bin/crimson | grep -q "not found"; then echo "missing libs"; exit 1; fi
+            /usr/bin/crimson </dev/null > /tmp/banner.txt || true
+            head -3 /tmp/banner.txt
+            grep -q "██████" /tmp/banner.txt || { echo "banner not drawn"; exit 1; }
+            echo "arch ok: $(pacman -Q crimson)"
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/out/*.pkg.tar.zst
+          if-no-files-found: error
+
+  # --------------------------------------------------------------- Release --
+  release:
+    needs: [rpm, pkg]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.rpm
+            dist/*.pkg.tar.zst
+            dist/SHA256SUMS.txt
