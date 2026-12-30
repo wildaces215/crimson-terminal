@@ -14,6 +14,7 @@ Stdlib only: the renderer below covers the escapes crimson and a plain `sh` emit
 (CR, LF, BS, CSI n A/B/C/D, CSI H/F, CSI J/K, SGR), which is all a prompt needs.
 """
 
+import codecs
 import os
 import pty
 import select
@@ -46,6 +47,10 @@ class Grid:
         # the cursor in the last column of its row until the next character arrives.
         # Modelling this is the whole point of the harness.
         self.wrap_pending = False
+        # A read can end in the middle of an escape sequence; keep the tail for the
+        # next chunk instead of dropping it (dropping it desyncs the parser and shows
+        # up as phantom rows).
+        self.stash = ""
 
     def _scroll(self):
         self.cells.pop(0)
@@ -58,12 +63,18 @@ class Grid:
             self.row = self.height - 1
 
     def feed(self, text):
+        text = self.stash + text
+        self.stash = ""
         i = 0
         n = len(text)
         while i < n:
             ch = text[i]
             if ch == "\x1b":
-                i = self._escape(text, i)
+                nxt = self._escape(text, i)
+                if nxt is None:
+                    self.stash = text[i:]
+                    break
+                i = nxt
                 self.wrap_pending = False
                 continue
             if ch == "\r":
@@ -96,7 +107,7 @@ class Grid:
     def _escape(self, text, i):
         j = i + 1
         if j >= len(text):
-            return j
+            return None
         kind = text[j]
         if kind == "[":
             j += 1
@@ -104,7 +115,7 @@ class Grid:
             while j < len(text) and not ("@" <= text[j] <= "~"):
                 j += 1
             if j >= len(text):
-                return j
+                return None
             final = text[j]
             params = text[start:j]
             self._csi(final, params)
@@ -118,7 +129,7 @@ class Grid:
                 if text[j] == "\x1b" and j + 1 < len(text) and text[j + 1] == "\\":
                     return j + 2
                 j += 1
-            return j
+            return None
         return j + 1
 
     def _csi(self, final, params):
@@ -187,6 +198,7 @@ class Session:
         )
         os.close(slave)
         self.grid = Grid(COLS, ROWS)
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def settle(self, quiet=0.25, limit=6.0):
         deadline = time.time() + limit
@@ -200,7 +212,7 @@ class Session:
                     break
                 if not chunk:
                     break
-                self.grid.feed(chunk.decode("utf-8", "replace"))
+                self.grid.feed(self.decoder.decode(chunk))
                 last = time.time()
             elif time.time() - last > quiet:
                 break
@@ -230,9 +242,14 @@ def prompt_cells(grid):
     return len(grid.line(row))
 
 
+DUMP_GRID = None
+
+
 def check(results, name, ok, detail=""):
     results.append((name, ok, detail))
     print(("PASS " if ok else "FAIL ") + name + ((" — " + detail) if detail else ""))
+    if not ok and os.environ.get("CRIMSON_HARNESS_DUMP") and DUMP_GRID is not None:
+        print(DUMP_GRID.dump())
     return ok
 
 
@@ -252,10 +269,12 @@ def main():
     os.makedirs(cwd)
     os.makedirs(home)
 
+    global DUMP_GRID
     results = []
     session = Session(binary, cwd, home)
     try:
         grid = session.settle()
+        DUMP_GRID = grid
         pw = prompt_cells(grid)
         if pw < 0:
             print(grid.dump())
@@ -284,14 +303,15 @@ def main():
               ANCHOR in grid.line(prompt_row(grid) - 1),
               repr(grid.line(prompt_row(grid) - 1)))
 
-        session.send("yyy", quiet=0.25)
+        at_margin = typed_text(grid, pw).count("x")
+        session.send("yyy", quiet=0.3)
         check(results, "the anchor survives a line that wraps",
               count_lines(grid, ANCHOR) == 1)
-        session.send("\x7f\x7f\x7f", quiet=0.25)
+        session.send("\x7f\x7f\x7f", quiet=0.3)
+        back = typed_text(grid, pw).count("x")
         check(results, "text survives a wrap and unwrap",
-              grid.line(prompt_row(grid)).count("x") == typed,
-              "%d x on the prompt row, %d typed" % (
-                  grid.line(prompt_row(grid)).count("x"), typed))
+              back == at_margin,
+              "%d x after unwrapping, %d before" % (back, at_margin))
 
         # Now the reported failure: one more backspace from exactly the margin. A
         # repaint that walks up one row too many overwrites the anchor with the prompt.
@@ -355,6 +375,16 @@ def main():
     for name in failed:
         print("  failed: " + name)
     return 0 if not failed else 1
+
+
+def typed_text(grid, prompt_cells):
+    """The row's content after the prompt. Counting the whole row is a trap: the
+    prompt prints the working directory, and a temp path can contain the character
+    the test types."""
+    row = prompt_row(grid)
+    if row < 0:
+        return ""
+    return grid.line(row)[prompt_cells:]
 
 
 def prompt_row(grid):
