@@ -4,7 +4,7 @@ namespace crimson
 // Builtins stay local; everything else runs through `sh -c` with both streams
 // captured so the shell can frame the output and report how the command ended.
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 
 // ── palette ──────────────────────────────────────────────────────────────
 
