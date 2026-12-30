@@ -118,9 +118,68 @@ jobs:
           path: ${{ runner.temp }}/out/*.pkg.tar.zst
           if-no-files-found: error
 
+  # ---------------------------------------------------------------- Debian --
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: version from package.blood
+        run: |
+          VERSION=$(sed -n 's/.*version: *"\([0-9.]*\)".*/\1/p' app/package.blood | head -1)
+          test -n "$VERSION" || { echo "no version in app/package.blood"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: fetch the pinned Blood toolchain
+        run: |
+          curl -fsSL -o blood.tar.gz \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          echo "${BLOOD_SHA256}  blood.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/toolchain" "$RUNNER_TEMP/out"
+          tar -xf blood.tar.gz -C "$RUNNER_TEMP/toolchain"
+
+      - name: build and package inside ubuntu:24.04
+        run: |
+          docker run --rm \
+            -v "$PWD":/src:ro \
+            -v "$RUNNER_TEMP/toolchain":/blood:ro \
+            -v "$RUNNER_TEMP/out":/out \
+            -e VERSION="${VERSION}" \
+            ubuntu:24.04 bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq clang lld >/dev/null
+              export PATH=/blood:$PATH
+              mkdir -p /work && cp -r /src/app/. /work/ && cd /work
+              blood test
+              blood build -o crimson --release --offline
+              /src/packaging/build-deb.sh "$VERSION" /work/crimson /out
+            '
+
+      - name: verify in a clean ubuntu:24.04
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/out":/dist:ro -e VERSION="${VERSION}" ubuntu:24.04 bash -c '
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq /dist/*.deb >/dev/null
+            installed=$(dpkg-query -W crimson | cut -f2)
+            if [ "$installed" != "$VERSION" ]; then echo "version mismatch: $installed"; exit 1; fi
+            if ldd /usr/bin/crimson | grep -q "not found"; then echo "missing libs"; exit 1; fi
+            /usr/bin/crimson </dev/null > /tmp/banner.txt || true
+            grep -q "██████" /tmp/banner.txt || { echo "banner not drawn"; exit 1; }
+            echo "debian ok: crimson $installed"
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: ${{ runner.temp }}/out/*.deb
+          if-no-files-found: error
+
   # --------------------------------------------------------------- Release --
   release:
-    needs: [rpm, pkg]
+    needs: [rpm, pkg, deb]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -138,4 +197,5 @@ jobs:
           files: |
             dist/*.rpm
             dist/*.pkg.tar.zst
+            dist/*.deb
             dist/SHA256SUMS.txt
