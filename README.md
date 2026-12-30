@@ -1,7 +1,7 @@
 # crimson
 
 A small interactive shell written in [Blood](https://github.com/anomalyco/blood), and
-the logo that goes with it. 520 lines of Blood, no dependencies, 12 tests.
+the logo that goes with it. ~1,000 lines of Blood, no dependencies, 23 tests.
 
 ![crimson shell](app/screenshot.png)
 
@@ -37,16 +37,30 @@ Build and run:
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"   # blood 0.0.23 toolchain
 cd app
-blood test        # 12 tests
+blood test        # 23 tests
 blood run         # start the shell
 blood build -o crimson && ./crimson
 ```
 
+At a terminal the line is edited in raw mode: arrows, home/end, delete, ctrl-a/e/u/d,
+and ctrl-c cancels the line instead of killing the shell. The cursor is modelled in
+cells by one helper used both for reading the last paint's position and parking the
+next one, so the DECAWM wrap-pending case — a line that ends exactly on the right
+margin — no longer makes the repaint overwrite the line above the prompt (issue #6).
+
 Design notes live in [`app/README.md`](app/README.md). The short version: no FFI and no
-capabilities beyond `Stdio`, `Process`, `Fs` and `Env` — the starting directory comes
-from `PWD` rather than `std.sys.cwd()`, which would drag in the C-backed `std.sys.FsSys`
-service and force the package to declare an `ffi` block. Output is captured, so
-full-screen TTY programs (`vim`, `top`) do not work inside it yet.
+declared capabilities, nothing beyond what the host offers for `Stdio`, `Process`, `Fs`,
+`Env`, `Tty` and `Poll` — the starting directory comes from `PWD` rather than
+`std.sys.cwd()`, which would drag in the C-backed `std.sys.FsSys` service and force the
+package to declare an `ffi` block. Output is captured, so a command sees a pipe rather
+than a terminal.
+
+The repaint bug is invisible over a pipe, so [`tests/wrap_margin.py`](tests/wrap_margin.py)
+drives the binary through a pty and asserts on the rendered cell grid:
+
+```sh
+python3 tests/wrap_margin.py app/crimson
+```
 
 ## The logo
 

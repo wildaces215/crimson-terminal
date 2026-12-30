@@ -48,16 +48,34 @@ fn set_title(cwd: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(out)?
 }
 
-fn paint_prompt(cwd: str, home: std.Option<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    ink(ROSE, "❯")?
-    std.sys.Stdio.write_out(" ")?
-    ink(PINK, short_dir(cwd, home))?
+/// The prompt as one string: the line editor repaints it on every keystroke, and
+/// measures it with `strip_escapes` before counting cells.
+fn prompt_text(cwd: str, home: std.Option<str>) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    out.push(ROSE)
+    out.push("❯")
+    out.push(RESET)
+    out.push(" ")
+    out.push(PINK)
+    out.push(short_dir(cwd, home))
+    out.push(RESET)
     let branch = git_branch(cwd)
     if branch is .Some(name) {
-        ink(DIM, " on ")?
-        ink(GOLD, name)?
+        out.push(DIM)
+        out.push(" on ")
+        out.push(RESET)
+        out.push(GOLD)
+        out.push(name)
+        out.push(RESET)
     }
-    ink(DIM, " ▸ ")?
+    out.push(DIM)
+    out.push(" ▸ ")
+    out.push(RESET)
+    out
+}
+
+fn paint_prompt(cwd: str, home: std.Option<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(prompt_text(cwd, home))?
 }
 
 fn paint_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -190,6 +208,346 @@ fn strip_escapes(s: str) -> str {
     }
     if start < s.len() { out.push(s[start..s.len()]) }
     out
+}
+
+// ── the cell grid ─────────────────────────────────────────────────────────
+//
+// Everything the line editor draws is counted in cells, not bytes: a box-drawing
+// glyph is three bytes and one cell.
+
+@derive(Copy)
+struct Cell {
+    row: u64,
+    col: u64
+}
+
+/// Where a `cols`-wide terminal leaves the cursor after `cells` cells are written.
+///
+/// The DECAWM wrap-pending case is the one that bites. When a write ends exactly on
+/// the right margin the cursor stays in the *last column of the row it is on* until
+/// the next character arrives — it does not sit at column 0 of the next row. So a
+/// positive multiple of `cols` is `(row - 1, cols - 1)`, not `(row, 0)`. Divide alone
+/// and the model sits one row low, so the next repaint walks up one row too many and
+/// eats the line above the prompt.
+fn cell_of(cells: u64, cols: u64) -> Cell {
+    if cols == 0 { return Cell { row: 0, col: 0 } }
+    if cells > 0 && cells % cols == 0 {
+        return Cell { row: cells / cols - 1, col: cols - 1 }
+    }
+    Cell { row: cells / cols, col: cells % cols }
+}
+
+/// How many terminal rows a paint of `cells` cells covers. Pinned by a test: the
+/// editor asks `cell_of` for the row it needs, not the count.
+priv fn rows_of(cells: u64, cols: u64) -> u64 {
+    let at = cell_of(cells, cols)
+    at.row + 1
+}
+
+fn utf8_width(cp: u32) -> u64 {
+    if cp <= 0x7F { return 1 }
+    if cp <= 0x7FF { return 2 }
+    if cp <= 0xFFFF { return 3 }
+    4
+}
+
+/// The byte offset of character index `ci`, clamped to the end of `s`.
+fn byte_of_chars(s: str, ci: u64) -> u64 {
+    let seen: u64 = 0
+    let at: u64 = 0
+    for c in s.chars() {
+        if seen >= ci { return at }
+        at += utf8_width(c)
+        seen += 1
+    }
+    at
+}
+
+/// `s` with `ins` swapped in for bytes `from..to`.
+fn splice(s: str, from: u64, to: u64, ins: str) -> str {
+    let out: str = ""
+    if from > 0 { out.push(s[0..from]) }
+    out.push(ins)
+    if to < s.len() { out.push(s[to..s.len()]) }
+    out
+}
+
+fn insert_at(s: str, ci: u64, ch: str) -> str {
+    let at = byte_of_chars(s, ci)
+    splice(s, at, at, ch)
+}
+
+/// `s` with the character at index `ci` dropped.
+fn remove_at(s: str, ci: u64) -> str {
+    splice(s, byte_of_chars(s, ci), byte_of_chars(s, ci + 1), "")
+}
+
+/// `s` with the character before index `ci` dropped.
+fn remove_before(s: str, ci: u64) -> str {
+    if ci == 0 { return s.clone() }
+    splice(s, byte_of_chars(s, ci - 1), byte_of_chars(s, ci), "")
+}
+
+// ── painting the line ─────────────────────────────────────────────────────
+
+fn move_rows(n: u64, dir: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let seq: str = "\x1b["
+    std.text.push_u64(mut seq, n)
+    seq.push(dir)
+    std.sys.Stdio.write_out(seq)?
+}
+
+/// Repaints `prompt` + `line` from the top-left corner of the block and parks the
+/// cursor at character index `cur`. Answers the row the cursor ended on, which the
+/// next repaint uses as the row it must walk back up to — one shared `cell_of` for
+/// both, so the two can never drift apart.
+fn paint_line(prompt: str, line: str, cur: u64, cols: u64, prev_row: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pw: u64 = char_count(strip_escapes(prompt))
+    let chars: u64 = char_count(line)
+    let at: u64 = if cur > chars { chars } else { cur }
+    let end: Cell = cell_of(pw + chars, cols)
+    let here: Cell = cell_of(pw + at, cols)
+    std.sys.Stdio.write_out("\r")?
+    if prev_row > 0 { move_rows(prev_row, "A")? }
+    std.sys.Stdio.write_out("\r\x1b[J")?
+    std.sys.Stdio.write_out(prompt)?
+    if line.len() > 0 { std.sys.Stdio.write_out(line)? }
+    if end.row > here.row { move_rows(end.row - here.row, "A")? }
+    std.sys.Stdio.write_out("\r")?
+    if here.col > 0 {
+        let right: str = "\x1b["
+        std.text.push_u64(mut right, here.col)
+        right.push("C")
+        std.sys.Stdio.write_out(right)?
+    }
+    here.row
+}
+
+// ── keys ──────────────────────────────────────────────────────────────────
+
+/// What a motion key asks for.
+@derive(Copy)
+enum Motion {
+    Still,
+    Left,
+    Right,
+    Home,
+    End,
+    Delete
+}
+
+/// How long to wait for the rest of an escape sequence before calling a lone ESC a
+/// stray keypress.
+const ESC_WAIT_NS: u64 = 40000000
+
+fn drop_front(mut b: std.bytes.Bytes, n: u64) {
+    if n == 0 { return }
+    if n >= b.len() {
+        b.clear()
+        return
+    }
+    let rest: str = b.to_str_range(n, b.len()) ?? ""
+    b.clear()
+    b.push_str(rest)
+}
+
+/// Blocks until at least one byte is pending. `false` means input closed.
+fn await_bytes(mut b: std.bytes.Bytes, mut poll: std.sys.Poller, mut events: std.Vec<std.sys.PollEvent>) -> bool needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    while b.len() == 0 {
+        let ready = std.sys.Poll.wait(mut poll, mut events, .None)?
+        if ready == 0 { continue }
+        let got = std.sys.Stdio.read_in(mut b)?
+        if got == 0 { return false }
+    }
+    true
+}
+
+/// Waits a short beat for `want` bytes to be pending: long enough for the tail of an
+/// escape sequence, short enough that a lone ESC is not a hang.
+fn wait_bytes(mut b: std.bytes.Bytes, mut poll: std.sys.Poller, mut events: std.Vec<std.sys.PollEvent>, want: u64) -> bool needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    while b.len() < want {
+        let ready = std.sys.Poll.wait(mut poll, mut events, .Some(ESC_WAIT_NS))?
+        if ready == 0 { return false }
+        let got = std.sys.Stdio.read_in(mut b)?
+        if got == 0 { return false }
+    }
+    true
+}
+
+/// Consumes one escape sequence from `pending` and answers the motion it names.
+fn take_escape(mut pending: std.bytes.Bytes, mut poll: std.sys.Poller, mut events: std.Vec<std.sys.PollEvent>) -> Motion needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    if !wait_bytes(mut pending, mut poll, mut events, 2)? {
+        drop_front(mut pending, 1)
+        return .Still
+    }
+    let kind = pending.view_of()[1]
+    if kind != '[' && kind != 'O' {
+        drop_front(mut pending, 2)
+        return .Still
+    }
+    let i: u64 = 2
+    while true {
+        if !wait_bytes(mut pending, mut poll, mut events, i + 1)? {
+            drop_front(mut pending, i)
+            return .Still
+        }
+        let c = pending.view_of()[i]
+        if c >= 64 && c <= 126 { break }
+        if i > 8 { break }
+        i += 1
+    }
+    let last = pending.view_of()[i]
+    let param: str = if last == '~' && i > 2 { pending.to_str_range(2, i) ?? "" } else { "" }
+    drop_front(mut pending, i + 1)
+    motion_of(kind, last, param)
+}
+
+fn motion_of(kind: u8, last: u8, param: str) -> Motion {
+    if last == 'C' { return .Right }
+    if last == 'D' { return .Left }
+    if last == 'H' { return .Home }
+    if last == 'F' { return .End }
+    if kind == 'O' { return .Still }
+    if last == 'A' || last == 'B' { return .Still }
+    if last == '~' {
+        if param == "1" || param == "7" { return .Home }
+        if param == "4" || param == "8" { return .End }
+        if param == "3" { return .Delete }
+    }
+    .Still
+}
+
+// ── reading a line at the keyboard ───────────────────────────────────────
+
+/// The terminal's width in cells, or 80 when it will not say.
+fn window_cols(fd: std.os.Fd) -> u64 needs { std.sys.Tty } {
+    let size: std.sys.Winsize = try { std.sys.Tty.winsize(fd)? } catch {
+        std.sys.IoError { .. } => std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 },
+    }
+    if size.cols == 0 { return 80 }
+    size.cols.to_u64()
+}
+
+/// Reads one line in raw mode, repainting as the line is edited. Answers `.None` on
+/// ctrl-d and end of input, and an empty line on ctrl-c.
+///
+/// `pending` belongs to the shell, not to the call: keystrokes that arrive after the
+/// line's newline — type-ahead, a pasted block of commands — stay in it for the next
+/// prompt instead of being thrown away with the frame.
+fn read_line(prompt: str, mut pending: std.bytes.Bytes) -> std.Option<str> needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError } {
+    let stdin: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move stdin) }
+    let saved: std.sys.TtyMode = try {
+        std.sys.Tty.raw_mode(stdin)?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+    }
+    defer { let _ = (try std.sys.Tty.restore(stdin, saved)).is_ok() }
+    let poll: std.sys.Poller = std.sys.Poll.open()?
+    defer { let _ = (try std.sys.Poll.close(mut poll)).is_ok() }
+    std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: std.Vec<std.sys.PollEvent> = std.Vec.new()
+    let cols: u64 = window_cols(stdin)
+    let line: str = ""
+    let cur: u64 = 0
+    let prev_row: u64 = paint_line(prompt, line, cur, cols, 0)?
+    let answer: std.Option<str> = .None
+    let leaving: bool = false
+    while !leaving {
+        if !await_bytes(mut pending, mut poll, mut events)? {
+            leaving = true
+        } else {
+            let b = pending.view_of()[0]
+            if b == 13 || b == 10 {
+                drop_front(mut pending, 1)
+                prev_row = paint_line(prompt, line, char_count(line), cols, prev_row)?
+                std.sys.Stdio.write_out("\r\n")?
+                answer = .Some(line.clone())
+                leaving = true
+            } else if b == 3 {
+                drop_front(mut pending, 1)
+                prev_row = paint_line(prompt, line, char_count(line), cols, prev_row)?
+                std.sys.Stdio.write_out("^C\r\n")?
+                answer = .Some("")
+                leaving = true
+            } else if b == 4 {
+                drop_front(mut pending, 1)
+                if char_count(line) == 0 {
+                    std.sys.Stdio.write_out("\r\n")?
+                    leaving = true
+                } else if cur < char_count(line) {
+                    line = remove_at(line, cur)
+                    prev_row = paint_line(prompt, line, cur, cols, prev_row)?
+                }
+            } else if b == 127 || b == 8 {
+                drop_front(mut pending, 1)
+                if cur > 0 {
+                    line = remove_before(line, cur)
+                    cur -= 1
+                    prev_row = paint_line(prompt, line, cur, cols, prev_row)?
+                }
+            } else if b == 1 {
+                drop_front(mut pending, 1)
+                if cur > 0 {
+                    cur = 0
+                    prev_row = paint_line(prompt, line, cur, cols, prev_row)?
+                }
+            } else if b == 5 {
+                drop_front(mut pending, 1)
+                if cur < char_count(line) {
+                    cur = char_count(line)
+                    prev_row = paint_line(prompt, line, cur, cols, prev_row)?
+                }
+            } else if b == 21 {
+                drop_front(mut pending, 1)
+                if line.len() > 0 {
+                    line = ""
+                    cur = 0
+                    prev_row = paint_line(prompt, line, cur, cols, prev_row)?
+                }
+            } else if b == 9 {
+                drop_front(mut pending, 1)
+                line = insert_at(line, cur, " ")
+                cur += 1
+                prev_row = paint_line(prompt, line, cur, cols, prev_row)?
+            } else if b == 27 {
+                let motion = take_escape(mut pending, mut poll, mut events)?
+                let chars = char_count(line)
+                let moved: bool = if motion is .Left && cur > 0 {
+                    cur -= 1
+                    true
+                } else if motion is .Right && cur < chars {
+                    cur += 1
+                    true
+                } else if motion is .Home && cur > 0 {
+                    cur = 0
+                    true
+                } else if motion is .End && cur < chars {
+                    cur = chars
+                    true
+                } else if motion is .Delete && cur < chars {
+                    line = remove_at(line, cur)
+                    true
+                } else {
+                    false
+                }
+                if moved { prev_row = paint_line(prompt, line, cur, cols, prev_row)? }
+            } else if b < 32 {
+                drop_front(mut pending, 1)
+            } else {
+                let want: u64 = if b < 0xC0 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+                let have: u64 = if wait_bytes(mut pending, mut poll, mut events, want)? { want } else { pending.len() }
+                let chunk: str = pending.to_str_range(0, have) ?? ""
+                drop_front(mut pending, have)
+                if chunk.len() > 0 {
+                    line = insert_at(line, cur, chunk)
+                    cur += 1
+                    prev_row = paint_line(prompt, line, cur, cols, prev_row)?
+                }
+            }
+        }
+    }
+    answer
 }
 
 // ── paths ────────────────────────────────────────────────────────────────
@@ -383,8 +741,10 @@ priv fn char_count(s: str) -> u64 {
 
 // ── the loop ─────────────────────────────────────────────────────────────
 
-pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    let interactive = std.sys.Stdio.is_tty(0)
+pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError, std.Malformed } {
+    // The line editor needs a terminal on both ends: with stdout redirected its
+    // cursor escapes would land in the file being written.
+    let interactive = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     let home = std.sys.home_dir()
     // The starting directory comes from `PWD`, so the package needs no C-backed
     // `std.sys.FsSys` capability (which would require declaring ffi) just to ask
@@ -392,14 +752,17 @@ pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } 
     let pwd = std.sys.Env.var("PWD") ?? ""
     let cwd: str = if pwd.len() > 0 && pwd.starts_with("/") { pwd } else { "/" }
     let reader: Reader = Reader { pending: std.bytes.Bytes.new() }
+    let tty_pending: std.bytes.Bytes = std.bytes.Bytes.new()
     let previous: str = ""
     crimson.banner.paint(VERSION)?
     loop {
-        if interactive {
+        let next: std.Option<str> = if interactive {
             set_title(cwd)?
+            read_line(prompt_text(cwd, home), mut tty_pending)?
+        } else {
             paint_prompt(cwd, home)?
+            reader.next()?
         }
-        let next = reader.next()?
         if next is .None { break }
         let raw: str = next ?? ""
         let line = strip_escapes(raw).trim()
@@ -535,4 +898,62 @@ test "strip_escapes preserves utf8" {
 
 test "strip_escapes drops bare esc" {
     assert strip_escapes("a\x1b") == "a"
+}
+
+test "cell_of treats the right margin as wrap-pending" {
+    assert cell_of(0, 50).row == 0
+    assert cell_of(0, 50).col == 0
+    assert cell_of(49, 50).row == 0
+    assert cell_of(49, 50).col == 49
+    // exactly on the margin: the cursor is still in the last column of this row
+    assert cell_of(50, 50).row == 0
+    assert cell_of(50, 50).col == 49
+    // one character more, and only now does it wrap
+    assert cell_of(51, 50).row == 1
+    assert cell_of(51, 50).col == 1
+    assert cell_of(100, 50).row == 1
+    assert cell_of(100, 50).col == 49
+}
+
+test "cell_of survives a terminal that will not say its width" {
+    assert cell_of(120, 0).row == 0
+    assert cell_of(120, 0).col == 0
+}
+
+test "rows_of keeps a full row on one line" {
+    assert rows_of(0, 50) == 1
+    assert rows_of(50, 50) == 1
+    assert rows_of(51, 50) == 2
+    assert rows_of(100, 50) == 2
+}
+
+test "regression: a line that ends on the margin repaints from its own row" {
+    // issue #6: a repaint starts by walking up `prev_row`, which is where the last
+    // paint parked the cursor. Count a full margin as the next row and that walk
+    // goes one row too far, overwriting the line above the prompt.
+    let cols: u64 = 50
+    let prompt_cells: u64 = 2
+    let on_margin: u64 = cols - prompt_cells
+    let over_margin: u64 = on_margin + 5
+    let shrunk: u64 = on_margin - 20
+    assert cell_of(prompt_cells + on_margin, cols).row == 0
+    assert cell_of(prompt_cells + over_margin, cols).row == 1
+    assert cell_of(prompt_cells + shrunk, cols).row == 0
+}
+
+test "byte_of_chars walks utf8 characters" {
+    assert byte_of_chars("hello", 0) == 0
+    assert byte_of_chars("hello", 3) == 3
+    assert byte_of_chars("hello", 99) == 5
+    assert byte_of_chars("héllo", 1) == 1
+    assert byte_of_chars("héllo", 2) == 3
+    assert byte_of_chars("❯x", 1) == 3
+}
+
+test "editing keeps utf8 characters whole" {
+    assert insert_at("ab", 1, "❯") == "a❯b"
+    assert remove_at("a❯b", 1) == "ab"
+    assert remove_before("a❯b", 2) == "ab"
+    assert remove_before("ab", 0) == "ab"
+    assert remove_at("ab", 5) == "ab"
 }
