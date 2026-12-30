@@ -1,7 +1,7 @@
 # crimson
 
 A small interactive shell written in [Blood](https://github.com/anomalyco/blood), and
-the logo that goes with it. ~1,000 lines of Blood, no dependencies, 23 tests.
+the logo that goes with it. ~940 lines of Blood, no dependencies, 23 tests.
 
 ![crimson shell](app/screenshot.png)
 
@@ -35,7 +35,7 @@ shows `on dev`; a detached HEAD shows `detached`.
 Build and run:
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"   # blood 0.0.23 toolchain
+export PATH="$HOME/.blood/bin:$PATH"   # blood 0.0.28 toolchain (pinned in package.blood)
 cd app
 blood test        # 23 tests
 blood run         # start the shell

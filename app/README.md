@@ -9,7 +9,7 @@ git branch, and a status badge under every command.
 ## Run it
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"   # blood 0.0.23 toolchain
+export PATH="$HOME/.blood/bin:$PATH"   # blood 0.0.28 (pinned in package.blood)
 cd crimson
 blood test                              # 23 tests
 blood run                               # start the shell

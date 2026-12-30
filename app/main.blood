@@ -4,7 +4,8 @@ namespace crimson
 // Builtins stay local; everything else runs through `sh -c` with both streams
 // captured so the shell can frame the output and report how the command ended.
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.1.2"
+const TOOLCHAIN: str = "0.0.28"
 
 // ── palette ──────────────────────────────────────────────────────────────
 
@@ -112,7 +113,8 @@ fn paint_about() needs { std.sys.Stdio } fails { std.sys.IoError } {
     nl()?
     std.sys.Stdio.write_out("  ")?
     ink(DIM, "built with ")?
-    ink(GOLD, "blood 0.0.23")?
+    ink(GOLD, "blood ")?
+    ink(GOLD, TOOLCHAIN)?
     ink(DIM, " · no dependencies")?
     nl()?
     std.sys.Stdio.write_out("  ")?
@@ -215,13 +217,8 @@ fn strip_escapes(s: str) -> str {
 // Everything the line editor draws is counted in cells, not bytes: a box-drawing
 // glyph is three bytes and one cell.
 
-@derive(Copy)
-struct Cell {
-    row: u64,
-    col: u64
-}
-
-/// Where a `cols`-wide terminal leaves the cursor after `cells` cells are written.
+/// Where a `cols`-wide terminal leaves the cursor after `cells` cells are written,
+/// as `(row, col)`.
 ///
 /// The DECAWM wrap-pending case is the one that bites. When a write ends exactly on
 /// the right margin the cursor stays in the *last column of the row it is on* until
@@ -229,35 +226,28 @@ struct Cell {
 /// positive multiple of `cols` is `(row - 1, cols - 1)`, not `(row, 0)`. Divide alone
 /// and the model sits one row low, so the next repaint walks up one row too many and
 /// eats the line above the prompt.
-fn cell_of(cells: u64, cols: u64) -> Cell {
-    if cols == 0 { return Cell { row: 0, col: 0 } }
+fn cell_of(cells: u64, cols: u64) -> (u64, u64) {
+    if cols == 0 { return (0, 0) }
     if cells > 0 && cells % cols == 0 {
-        return Cell { row: cells / cols - 1, col: cols - 1 }
+        return (cells / cols - 1, cols - 1)
     }
-    Cell { row: cells / cols, col: cells % cols }
+    (cells / cols, cells % cols)
 }
 
 /// How many terminal rows a paint of `cells` cells covers. Pinned by a test: the
 /// editor asks `cell_of` for the row it needs, not the count.
 priv fn rows_of(cells: u64, cols: u64) -> u64 {
-    let at = cell_of(cells, cols)
-    at.row + 1
+    cell_of(cells, cols).0 + 1
 }
 
-fn utf8_width(cp: u32) -> u64 {
-    if cp <= 0x7F { return 1 }
-    if cp <= 0x7FF { return 2 }
-    if cp <= 0xFFFF { return 3 }
-    4
-}
-
-/// The byte offset of character index `ci`, clamped to the end of `s`.
+/// The byte offset of character index `ci`, clamped to the end of `s`. The width of
+/// each scalar comes from `std.text.decode_char`, so a malformed tail is measured the
+/// same way the rest of the std measures it.
 fn byte_of_chars(s: str, ci: u64) -> u64 {
     let seen: u64 = 0
     let at: u64 = 0
-    for c in s.chars() {
-        if seen >= ci { return at }
-        at += utf8_width(c)
+    while seen < ci && at < s.len() {
+        at += std.text.decode_char(s, at).len
         seen += 1
     }
     at
@@ -302,25 +292,25 @@ fn move_rows(n: u64, dir: str) needs { std.sys.Stdio } fails { std.sys.IoError }
 /// next repaint uses as the row it must walk back up to — one shared `cell_of` for
 /// both, so the two can never drift apart.
 fn paint_line(prompt: str, line: str, cur: u64, cols: u64, prev_row: u64) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let pw: u64 = char_count(strip_escapes(prompt))
-    let chars: u64 = char_count(line)
+    let pw: u64 = std.text.char_count(strip_escapes(prompt))
+    let chars: u64 = std.text.char_count(line)
     let at: u64 = if cur > chars { chars } else { cur }
-    let end: Cell = cell_of(pw + chars, cols)
-    let here: Cell = cell_of(pw + at, cols)
+    let end: (u64, u64) = cell_of(pw + chars, cols)
+    let here: (u64, u64) = cell_of(pw + at, cols)
     std.sys.Stdio.write_out("\r")?
     if prev_row > 0 { move_rows(prev_row, "A")? }
     std.sys.Stdio.write_out("\r\x1b[J")?
     std.sys.Stdio.write_out(prompt)?
     if line.len() > 0 { std.sys.Stdio.write_out(line)? }
-    if end.row > here.row { move_rows(end.row - here.row, "A")? }
+    if end.0 > here.0 { move_rows(end.0 - here.0, "A")? }
     std.sys.Stdio.write_out("\r")?
-    if here.col > 0 {
+    if here.1 > 0 {
         let right: str = "\x1b["
-        std.text.push_u64(mut right, here.col)
+        std.text.push_u64(mut right, here.1)
         right.push("C")
         std.sys.Stdio.write_out(right)?
     }
-    here.row
+    here.0
 }
 
 // ── keys ──────────────────────────────────────────────────────────────────
@@ -460,22 +450,22 @@ fn read_line(prompt: str, mut pending: std.bytes.Bytes) -> std.Option<str> needs
             let b = pending.view_of()[0]
             if b == 13 || b == 10 {
                 drop_front(mut pending, 1)
-                prev_row = paint_line(prompt, line, char_count(line), cols, prev_row)?
+                prev_row = paint_line(prompt, line, std.text.char_count(line), cols, prev_row)?
                 std.sys.Stdio.write_out("\r\n")?
                 answer = .Some(line.clone())
                 leaving = true
             } else if b == 3 {
                 drop_front(mut pending, 1)
-                prev_row = paint_line(prompt, line, char_count(line), cols, prev_row)?
+                prev_row = paint_line(prompt, line, std.text.char_count(line), cols, prev_row)?
                 std.sys.Stdio.write_out("^C\r\n")?
                 answer = .Some("")
                 leaving = true
             } else if b == 4 {
                 drop_front(mut pending, 1)
-                if char_count(line) == 0 {
+                if std.text.char_count(line) == 0 {
                     std.sys.Stdio.write_out("\r\n")?
                     leaving = true
-                } else if cur < char_count(line) {
+                } else if cur < std.text.char_count(line) {
                     line = remove_at(line, cur)
                     prev_row = paint_line(prompt, line, cur, cols, prev_row)?
                 }
@@ -494,8 +484,8 @@ fn read_line(prompt: str, mut pending: std.bytes.Bytes) -> std.Option<str> needs
                 }
             } else if b == 5 {
                 drop_front(mut pending, 1)
-                if cur < char_count(line) {
-                    cur = char_count(line)
+                if cur < std.text.char_count(line) {
+                    cur = std.text.char_count(line)
                     prev_row = paint_line(prompt, line, cur, cols, prev_row)?
                 }
             } else if b == 21 {
@@ -512,7 +502,7 @@ fn read_line(prompt: str, mut pending: std.bytes.Bytes) -> std.Option<str> needs
                 prev_row = paint_line(prompt, line, cur, cols, prev_row)?
             } else if b == 27 {
                 let motion = take_escape(mut pending, mut poll, mut events)?
-                let chars = char_count(line)
+                let chars = std.text.char_count(line)
                 let moved: bool = if motion is .Left && cur > 0 {
                     cur -= 1
                     true
@@ -730,15 +720,6 @@ fn status_badge(status: std.sys.Exit, ms: u64) -> str {
     out
 }
 
-/// Characters, not bytes: box-drawing glyphs are three bytes each.
-priv fn char_count(s: str) -> u64 {
-    let n: u64 = 0
-    for c in s.chars() {
-        n += 1
-    }
-    n
-}
-
 // ── the loop ─────────────────────────────────────────────────────────────
 
 pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Tty, std.sys.Poll } fails { std.sys.IoError, std.Malformed } {
@@ -809,10 +790,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env, s
 
 test "banner rows form a clean rectangle" {
     let rows = crimson.banner.rows()
-    let w = char_count(rows[0])
+    let w = std.text.char_count(rows[0])
     assert w == crimson.banner.WIDTH
     for i in 0..6 {
-        assert char_count(rows[i]) == w
+        assert std.text.char_count(rows[i]) == w
     }
 }
 
@@ -901,23 +882,23 @@ test "strip_escapes drops bare esc" {
 }
 
 test "cell_of treats the right margin as wrap-pending" {
-    assert cell_of(0, 50).row == 0
-    assert cell_of(0, 50).col == 0
-    assert cell_of(49, 50).row == 0
-    assert cell_of(49, 50).col == 49
+    assert cell_of(0, 50).0 == 0
+    assert cell_of(0, 50).1 == 0
+    assert cell_of(49, 50).0 == 0
+    assert cell_of(49, 50).1 == 49
     // exactly on the margin: the cursor is still in the last column of this row
-    assert cell_of(50, 50).row == 0
-    assert cell_of(50, 50).col == 49
+    assert cell_of(50, 50).0 == 0
+    assert cell_of(50, 50).1 == 49
     // one character more, and only now does it wrap
-    assert cell_of(51, 50).row == 1
-    assert cell_of(51, 50).col == 1
-    assert cell_of(100, 50).row == 1
-    assert cell_of(100, 50).col == 49
+    assert cell_of(51, 50).0 == 1
+    assert cell_of(51, 50).1 == 1
+    assert cell_of(100, 50).0 == 1
+    assert cell_of(100, 50).1 == 49
 }
 
 test "cell_of survives a terminal that will not say its width" {
-    assert cell_of(120, 0).row == 0
-    assert cell_of(120, 0).col == 0
+    assert cell_of(120, 0).0 == 0
+    assert cell_of(120, 0).1 == 0
 }
 
 test "rows_of keeps a full row on one line" {
@@ -936,9 +917,9 @@ test "regression: a line that ends on the margin repaints from its own row" {
     let on_margin: u64 = cols - prompt_cells
     let over_margin: u64 = on_margin + 5
     let shrunk: u64 = on_margin - 20
-    assert cell_of(prompt_cells + on_margin, cols).row == 0
-    assert cell_of(prompt_cells + over_margin, cols).row == 1
-    assert cell_of(prompt_cells + shrunk, cols).row == 0
+    assert cell_of(prompt_cells + on_margin, cols).0 == 0
+    assert cell_of(prompt_cells + over_margin, cols).0 == 1
+    assert cell_of(prompt_cells + shrunk, cols).0 == 0
 }
 
 test "byte_of_chars walks utf8 characters" {
